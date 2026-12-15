@@ -126,3 +126,35 @@ button.selected { outline: 2px solid var(--accent); }
 .log li.death { color: #ff7a6a; font-weight: 600; }
 .log li.promote { color: var(--accent); }
 .log li.end { color: var(--text); font-weight: 700; }
+
+/* ---------- Leaders ---------- */
+.leaders { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
+.leader { display: flex; flex-direction: column; align-items: flex-start; padding: 8px 10px; }
+.leader-name { font-weight: 700; }
+.leader-faction { font-size: 0.8rem; color: var(--muted); }
+.leader-info { font-size: 0.9rem; margin: 8px 0 4px; }
+.opponent { font-size: 0.85rem; margin: 4px 0 16px; padding: 6px 8px; border-left: 3px solid #e25555; background: #0002; }
+.opponent .hint { display: block; margin-top: 2px; font-size: 0.8rem; }
+
+.badge {
+  position: absolute;
+  top: 4%;
+  right: 8%;
+  font-size: min(3vw, 16px);
+  line-height: 1;
+  color: var(--accent);
+  text-shadow: 0 0 2px #000;
+}
+.piece.royal::before {
+  content: '';
+  position: absolute;
+  inset: 8%;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--accent) inset;
+  opacity: 0.55;
+}
+.piece.crowned .glyph { animation: crowned 0.6s; }
+@keyframes crowned { 50% { transform: scale(1.4); filter: drop-shadow(0 0 6px var(--accent)); } }
+.pal-glyph { position: relative; }
+.pal-badge { position: absolute; top: -2px; right: 0; font-size: 12px; color: var(--accent); }
+.log li.vengeance { font-weight: 600; font-style: italic; }
