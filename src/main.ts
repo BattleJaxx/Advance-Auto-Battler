@@ -1,0 +1,331 @@
+import './style.css';
+import { BUYABLE, PIECES, type PieceType } from './game/pieces';
+import { BOARD_SIZE, DEPLOY_ROWS, simulate, type BattleEvent, type BattleResult, type Placement } from './game/sim';
+import { armyCost, BUDGET, randomArmy, rng } from './game/army';
+
+type Phase = 'setup' | 'battle' | 'result';
+
+const state = {
+  phase: 'setup' as Phase,
+  player: [] as Placement[],
+  enemy: [] as Placement[],
+  selected: 'pawn' as PieceType,
+  speed: 1,
+  seed: Math.floor(Math.random() * 1e9),
+  skip: false,
+  log: [] as string[],
+};
+
+const boardEl = document.getElementById('board')!;
+const panelEl = document.getElementById('panel')!;
+const overlayEl = document.getElementById('overlay')!;
+
+const kingPlacement = (): Placement => ({ type: 'king', side: 'white', x: 4, y: 7 });
+
+function newOpponent() {
+  state.seed = Math.floor(Math.random() * 1e9);
+  state.enemy = randomArmy('black', rng(state.seed));
+}
+
+function init() {
+  state.player = [kingPlacement()];
+  newOpponent();
+  buildBoardSquares();
+  renderSetup();
+}
+
+// ---------- Board ----------
+
+const pieceLayer = document.createElement('div');
+pieceLayer.className = 'piece-layer';
+
+function buildBoardSquares() {
+  boardEl.innerHTML = '';
+  for (let y = 0; y < BOARD_SIZE; y++) {
+    for (let x = 0; x < BOARD_SIZE; x++) {
+      const sq = document.createElement('button');
+      sq.className = `square ${(x + y) % 2 === 0 ? 'light' : 'dark'}`;
+      sq.dataset.x = String(x);
+      sq.dataset.y = String(y);
+      sq.setAttribute('aria-label', `square ${String.fromCharCode(97 + x)}${8 - y}`);
+      sq.addEventListener('click', () => onSquareClick(x, y));
+      boardEl.appendChild(sq);
+    }
+  }
+  boardEl.appendChild(pieceLayer);
+}
+
+function setZoneHighlight(on: boolean) {
+  boardEl.querySelectorAll<HTMLElement>('.square').forEach((sq) => {
+    const y = Number(sq.dataset.y);
+    sq.classList.toggle('zone-white', on && DEPLOY_ROWS.white.includes(y));
+    sq.classList.toggle('zone-black', on && DEPLOY_ROWS.black.includes(y));
+  });
+}
+
+function pieceEl(p: Placement, hp?: number, maxHp?: number): HTMLElement {
+  const el = document.createElement('div');
+  el.className = `piece ${p.side}`;
+  positionEl(el, p.x, p.y);
+  const glyph = document.createElement('span');
+  glyph.className = 'glyph';
+  glyph.textContent = PIECES[p.type].glyph[p.side];
+  el.appendChild(glyph);
+  const bar = document.createElement('div');
+  bar.className = 'hp';
+  const fill = document.createElement('div');
+  fill.className = 'hp-fill';
+  const max = maxHp ?? PIECES[p.type].hp;
+  fill.style.width = `${(100 * (hp ?? max)) / max}%`;
+  bar.appendChild(fill);
+  el.appendChild(bar);
+  el.title = `${PIECES[p.type].name} (${hp ?? max}/${max} HP, ${PIECES[p.type].attack} ATK)`;
+  return el;
+}
+
+function positionEl(el: HTMLElement, x: number, y: number) {
+  el.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+}
+
+function drawPlacements() {
+  pieceLayer.innerHTML = '';
+  for (const p of [...state.enemy, ...state.player]) pieceLayer.appendChild(pieceEl(p));
+}
+
+// ---------- Setup ----------
+
+function onSquareClick(x: number, y: number) {
+  if (state.phase !== 'setup') return;
+  if (!DEPLOY_ROWS.white.includes(y)) return;
+  const idx = state.player.findIndex((p) => p.x === x && p.y === y);
+  if (idx >= 0) {
+    const existing = state.player[idx];
+    if (existing.type === 'king') return; // king can be moved but not removed
+    state.player.splice(idx, 1);
+  } else if (state.selected === 'king') {
+    const king = state.player.find((p) => p.type === 'king');
+    if (king) {
+      king.x = x;
+      king.y = y;
+    }
+  } else {
+    if (armyCost(state.player) + PIECES[state.selected].cost > BUDGET) return flashBudget();
+    state.player.push({ type: state.selected, side: 'white', x, y });
+  }
+  renderSetup();
+}
+
+function flashBudget() {
+  const b = document.querySelector('.budget');
+  b?.classList.remove('flash');
+  void (b as HTMLElement | null)?.offsetWidth;
+  b?.classList.add('flash');
+}
+
+function renderSetup() {
+  state.phase = 'setup';
+  overlayEl.classList.add('hidden');
+  setZoneHighlight(true);
+  drawPlacements();
+  const spent = armyCost(state.player);
+  const types: PieceType[] = ['king', ...BUYABLE];
+  panelEl.innerHTML = `
+    <h2>Deploy your army</h2>
+    <p class="hint">Pick a piece, then click a square in your three highlighted rows. Click a placed piece to remove it. Choosing the King lets you move it.</p>
+    <div class="budget">Budget: <strong>${spent}</strong> / ${BUDGET}</div>
+    <div class="palette">
+      ${types
+        .map((t) => {
+          const s = PIECES[t];
+          const tooExpensive = t !== 'king' && spent + s.cost > BUDGET;
+          return `<button class="pal ${state.selected === t ? 'selected' : ''} ${tooExpensive ? 'dim' : ''}" data-type="${t}">
+            <span class="pal-glyph">${s.glyph.white}</span>
+            <span class="pal-name">${s.name}</span>
+            <span class="pal-stats">${t === 'king' ? 'move' : `${s.cost} pts`} · ${s.hp} HP · ${s.attack} ATK</span>
+            <span class="pal-blurb">${s.blurb}</span>
+          </button>`;
+        })
+        .join('')}
+    </div>
+    <div class="actions">
+      <button id="btn-random">Randomize mine</button>
+      <button id="btn-clear">Clear</button>
+      <button id="btn-opp">New opponent</button>
+    </div>
+    <button id="btn-battle" class="primary">Advance!</button>
+  `;
+  panelEl.querySelectorAll<HTMLButtonElement>('.pal').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.selected = b.dataset.type as PieceType;
+      renderSetup();
+    }),
+  );
+  byId('btn-random').addEventListener('click', () => {
+    state.player = randomArmy('white', rng(Math.floor(Math.random() * 1e9)));
+    renderSetup();
+  });
+  byId('btn-clear').addEventListener('click', () => {
+    state.player = [kingPlacement()];
+    renderSetup();
+  });
+  byId('btn-opp').addEventListener('click', () => {
+    newOpponent();
+    renderSetup();
+  });
+  byId('btn-battle').addEventListener('click', startBattle);
+}
+
+const byId = (id: string) => document.getElementById(id)!;
+
+// ---------- Battle playback ----------
+
+async function startBattle() {
+  state.phase = 'battle';
+  state.skip = false;
+  state.log = [];
+  setZoneHighlight(false);
+  const result = simulate([...state.player, ...state.enemy]);
+  renderBattlePanel();
+  await playback(result);
+  showResult(result);
+}
+
+function renderBattlePanel() {
+  panelEl.innerHTML = `
+    <h2>Battle</h2>
+    <div class="round" id="round">Round 1</div>
+    <div class="speed">
+      Speed:
+      ${[1, 2, 4]
+        .map((s) => `<button data-speed="${s}" class="${state.speed === s ? 'selected' : ''}">${s}×</button>`)
+        .join('')}
+      <button id="btn-skip">Skip ⏭</button>
+    </div>
+    <ol class="log" id="log"></ol>
+  `;
+  panelEl.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.speed = Number(b.dataset.speed);
+      panelEl.querySelectorAll('[data-speed]').forEach((o) => o.classList.toggle('selected', o === b));
+    }),
+  );
+  byId('btn-skip').addEventListener('click', () => (state.skip = true));
+}
+
+const wait = (ms: number) =>
+  state.skip ? Promise.resolve() : new Promise<void>((r) => setTimeout(r, ms / state.speed));
+
+const square = (x: number, y: number) => `${String.fromCharCode(97 + x)}${8 - y}`;
+
+function addLog(text: string, cls = '') {
+  const log = document.getElementById('log');
+  if (!log) return;
+  const li = document.createElement('li');
+  li.textContent = text;
+  if (cls) li.className = cls;
+  log.prepend(li);
+}
+
+async function playback(result: BattleResult) {
+  pieceLayer.innerHTML = '';
+  const units = new Map(result.initial.map((u) => [u.id, { ...u }]));
+  const els = new Map<number, HTMLElement>();
+  for (const u of units.values()) {
+    const el = pieceEl(u, u.hp, u.maxHp);
+    els.set(u.id, el);
+    pieceLayer.appendChild(el);
+  }
+  const label = (id: number) => {
+    const u = units.get(id)!;
+    return `${u.side === 'white' ? 'Your' : 'Enemy'} ${PIECES[u.type].name}`;
+  };
+
+  for (const e of result.events) {
+    await applyEvent(e);
+  }
+  pieceLayer.querySelectorAll('.float').forEach((f) => f.remove());
+
+  async function applyEvent(e: BattleEvent) {
+    switch (e.kind) {
+      case 'round':
+        byId('round').textContent = `Round ${e.round}`;
+        await wait(150);
+        break;
+      case 'move': {
+        const u = units.get(e.id)!;
+        u.x = e.x;
+        u.y = e.y;
+        positionEl(els.get(e.id)!, e.x, e.y);
+        addLog(`${label(e.id)} → ${square(e.x, e.y)}`);
+        await wait(260);
+        break;
+      }
+      case 'attack': {
+        const t = units.get(e.targetId)!;
+        t.hp = e.targetHp;
+        const atkEl = els.get(e.id)!;
+        const tEl = els.get(e.targetId)!;
+        atkEl.classList.add('striking');
+        tEl.classList.add('hit');
+        (tEl.querySelector('.hp-fill') as HTMLElement).style.width = `${(100 * t.hp) / t.maxHp}%`;
+        tEl.title = `${PIECES[t.type].name} (${t.hp}/${t.maxHp} HP)`;
+        floatText(tEl, `-${e.damage}`);
+        addLog(`${label(e.id)} hits ${label(e.targetId)} for ${e.damage}`, units.get(e.id)!.side);
+        await wait(320);
+        atkEl.classList.remove('striking');
+        tEl.classList.remove('hit');
+        break;
+      }
+      case 'death':
+        els.get(e.id)!.classList.add('dead');
+        addLog(`${label(e.id)} is destroyed`, 'death');
+        await wait(220);
+        break;
+      case 'promote': {
+        const u = units.get(e.id)!;
+        u.type = e.to;
+        u.maxHp = PIECES[e.to].hp;
+        u.hp = u.maxHp;
+        const el = els.get(e.id)!;
+        el.querySelector('.glyph')!.textContent = PIECES[e.to].glyph[u.side];
+        (el.querySelector('.hp-fill') as HTMLElement).style.width = '100%';
+        addLog(`${label(e.id)} promoted!`, 'promote');
+        await wait(300);
+        break;
+      }
+      case 'end':
+        addLog(e.reason, 'end');
+        break;
+    }
+  }
+}
+
+function floatText(el: HTMLElement, text: string) {
+  const f = document.createElement('span');
+  f.className = 'float';
+  f.textContent = text;
+  el.appendChild(f);
+  setTimeout(() => f.remove(), 700);
+}
+
+function showResult(result: BattleResult) {
+  state.phase = 'result';
+  const title = result.winner === 'white' ? 'Victory' : result.winner === 'black' ? 'Defeat' : 'Draw';
+  overlayEl.innerHTML = `
+    <div class="result ${result.winner}">
+      <h2>${title}</h2>
+      <p>${result.reason} after ${result.rounds} round${result.rounds === 1 ? '' : 's'}.</p>
+      <div class="actions">
+        <button id="btn-retry" class="primary">Adjust &amp; retry</button>
+        <button id="btn-next">New opponent</button>
+      </div>
+    </div>`;
+  overlayEl.classList.remove('hidden');
+  byId('btn-retry').addEventListener('click', renderSetup);
+  byId('btn-next').addEventListener('click', () => {
+    newOpponent();
+    renderSetup();
+  });
+}
+
+init();
