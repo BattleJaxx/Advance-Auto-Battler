@@ -17,6 +17,12 @@ Stack: Vite + TypeScript, no framework. The battle engine (`src/game/`) is pure
 TypeScript with no DOM access, so it can be tested on its own and reused later
 (e.g. on a server for multiplayer).
 
+## Playing online
+
+Every push to `main` builds the game and deploys it to GitHub Pages:
+https://battlejaxx.github.io/Advance-Auto-Battler/
+(Repo Settings → Pages → Source must be set to **GitHub Actions**.)
+
 ## How a match works
 
 1. **Setup.** You (white) have a 20-point budget and deploy into the bottom three
