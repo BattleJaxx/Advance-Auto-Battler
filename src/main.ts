@@ -1,12 +1,15 @@
 import './style.css';
-import { BUYABLE, PIECES, type PieceType } from './game/pieces';
+import { BUYABLE, type PieceType, type Side } from './game/pieces';
 import { BOARD_SIZE, DEPLOY_ROWS, simulate, type BattleEvent, type BattleResult, type Placement } from './game/sim';
 import { armyCost, BUDGET, randomArmy, rng } from './game/army';
+import { freePieces, LEADER_IDS, LEADERS, randomLeader, statsFor, type LeaderId } from './game/leaders';
 
 type Phase = 'setup' | 'battle' | 'result';
 
 const state = {
   phase: 'setup' as Phase,
+  leader: 'king' as LeaderId,
+  enemyLeader: 'king' as LeaderId,
   player: [] as Placement[],
   enemy: [] as Placement[],
   selected: 'pawn' as PieceType,
@@ -20,15 +23,60 @@ const boardEl = document.getElementById('board')!;
 const panelEl = document.getElementById('panel')!;
 const overlayEl = document.getElementById('overlay')!;
 
-const kingPlacement = (): Placement => ({ type: 'king', side: 'white', x: 4, y: 7 });
+const leaderOf = (side: Side) => (side === 'white' ? state.leader : state.enemyLeader);
+const stats = (side: Side, type: PieceType) => statsFor(leaderOf(side), type);
+const isFree = (type: PieceType) => freePieces(state.leader).includes(type);
+
+/** Default squares for the king and any retinue pieces. */
+const FREE_HOME: Partial<Record<PieceType, [number, number]>> = { king: [4, 7], deputy: [3, 7] };
+
+function freePlacements(leader: LeaderId): Placement[] {
+  return freePieces(leader).map((type) => {
+    const [x, y] = FREE_HOME[type] ?? [0, 7];
+    return { type, side: 'white', x, y };
+  });
+}
 
 function newOpponent() {
   state.seed = Math.floor(Math.random() * 1e9);
-  state.enemy = randomArmy('black', rng(state.seed));
+  const rand = rng(state.seed);
+  state.enemyLeader = randomLeader(rand);
+  state.enemy = randomArmy('black', rand, state.enemyLeader);
+}
+
+/** Switch leader, keeping as much of the current army as still fits. */
+function setLeader(id: LeaderId) {
+  if (id === state.leader) return;
+  const oldFree = freePieces(state.leader);
+  const newFree = freePieces(id);
+  state.leader = id;
+  const bought = state.player.filter((p) => !oldFree.includes(p.type));
+  while (armyCost(bought, id) > BUDGET) bought.pop();
+  const army = [...state.player.filter((p) => oldFree.includes(p.type) && newFree.includes(p.type))];
+  for (const fp of freePlacements(id)) {
+    if (army.some((k) => k.type === fp.type)) continue;
+    // A new retinue piece takes its home square, bumping a bought piece if needed.
+    const bump = bought.findIndex((p) => p.x === fp.x && p.y === fp.y);
+    if (bump >= 0) bought.splice(bump, 1);
+    if (army.some((p) => p.x === fp.x && p.y === fp.y)) {
+      const spot = firstFreeSquare([...army, ...bought]);
+      if (!spot) bought.pop();
+      [fp.x, fp.y] = spot ?? firstFreeSquare([...army, ...bought])!;
+    }
+    army.push(fp);
+  }
+  state.player = [...army, ...bought];
+  if (!newFree.includes(state.selected) && !BUYABLE.includes(state.selected)) state.selected = 'pawn';
+}
+
+function firstFreeSquare(pieces: Placement[]): [number, number] | null {
+  for (const y of [...DEPLOY_ROWS.white].reverse())
+    for (let x = 0; x < BOARD_SIZE; x++) if (!pieces.some((p) => p.x === x && p.y === y)) return [x, y];
+  return null;
 }
 
 function init() {
-  state.player = [kingPlacement()];
+  state.player = freePlacements(state.leader);
   newOpponent();
   buildBoardSquares();
   renderSetup();
@@ -63,23 +111,30 @@ function setZoneHighlight(on: boolean) {
   });
 }
 
-function pieceEl(p: Placement, hp?: number, maxHp?: number): HTMLElement {
+function pieceEl(p: Placement, hp?: number, maxHp?: number, royal = p.type === 'king'): HTMLElement {
+  const s = stats(p.side, p.type);
   const el = document.createElement('div');
-  el.className = `piece ${p.side}`;
+  el.className = `piece ${p.side}${royal ? ' royal' : ''}`;
   positionEl(el, p.x, p.y);
   const glyph = document.createElement('span');
   glyph.className = 'glyph';
-  glyph.textContent = PIECES[p.type].glyph[p.side];
+  glyph.textContent = s.glyph[p.side];
   el.appendChild(glyph);
+  if (s.badge) {
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = s.badge;
+    el.appendChild(badge);
+  }
   const bar = document.createElement('div');
   bar.className = 'hp';
   const fill = document.createElement('div');
   fill.className = 'hp-fill';
-  const max = maxHp ?? PIECES[p.type].hp;
+  const max = maxHp ?? s.hp;
   fill.style.width = `${(100 * (hp ?? max)) / max}%`;
   bar.appendChild(fill);
   el.appendChild(bar);
-  el.title = `${PIECES[p.type].name} (${hp ?? max}/${max} HP, ${PIECES[p.type].attack} ATK)`;
+  el.title = `${s.name} (${hp ?? max}/${max} HP, ${s.attack} ATK)`;
   return el;
 }
 
@@ -100,16 +155,16 @@ function onSquareClick(x: number, y: number) {
   const idx = state.player.findIndex((p) => p.x === x && p.y === y);
   if (idx >= 0) {
     const existing = state.player[idx];
-    if (existing.type === 'king') return; // king can be moved but not removed
+    if (isFree(existing.type)) return; // free pieces can be moved but not removed
     state.player.splice(idx, 1);
-  } else if (state.selected === 'king') {
-    const king = state.player.find((p) => p.type === 'king');
-    if (king) {
-      king.x = x;
-      king.y = y;
+  } else if (isFree(state.selected)) {
+    const piece = state.player.find((p) => p.type === state.selected);
+    if (piece) {
+      piece.x = x;
+      piece.y = y;
     }
   } else {
-    if (armyCost(state.player) + PIECES[state.selected].cost > BUDGET) return flashBudget();
+    if (armyCost(state.player, state.leader) + stats('white', state.selected).cost > BUDGET) return flashBudget();
     state.player.push({ type: state.selected, side: 'white', x, y });
   }
   renderSetup();
@@ -127,21 +182,36 @@ function renderSetup() {
   overlayEl.classList.add('hidden');
   setZoneHighlight(true);
   drawPlacements();
-  const spent = armyCost(state.player);
-  const types: PieceType[] = ['king', ...BUYABLE];
+  const spent = armyCost(state.player, state.leader);
+  const types: PieceType[] = [...freePieces(state.leader), ...BUYABLE];
+  const me = LEADERS[state.leader];
+  const foe = LEADERS[state.enemyLeader];
   panelEl.innerHTML = `
+    <h2>Choose your leader</h2>
+    <div class="leaders">
+      ${LEADER_IDS.map((id) => {
+        const l = LEADERS[id];
+        return `<button class="leader ${id === state.leader ? 'selected' : ''}" data-leader="${id}">
+          <span class="leader-name">${l.name}</span>
+          <span class="leader-faction">${l.faction}</span>
+        </button>`;
+      }).join('')}
+    </div>
+    <p class="leader-info"><strong>${me.passive.name}:</strong> ${me.passive.text}</p>
+    <p class="opponent">Opponent leads with the <strong>${foe.name}</strong> (${foe.faction}). <span class="hint">${foe.passive.text}</span></p>
     <h2>Deploy your army</h2>
-    <p class="hint">Pick a piece, then click a square in your three highlighted rows. Click a placed piece to remove it. Choosing the King lets you move it.</p>
+    <p class="hint">Pick a piece, then tap a square in your three highlighted rows. Tap a placed piece to remove it. Free pieces can be moved but not removed.</p>
     <div class="budget">Budget: <strong>${spent}</strong> / ${BUDGET}</div>
     <div class="palette">
       ${types
         .map((t) => {
-          const s = PIECES[t];
-          const tooExpensive = t !== 'king' && spent + s.cost > BUDGET;
+          const s = stats('white', t);
+          const free = isFree(t);
+          const tooExpensive = !free && spent + s.cost > BUDGET;
           return `<button class="pal ${state.selected === t ? 'selected' : ''} ${tooExpensive ? 'dim' : ''}" data-type="${t}">
-            <span class="pal-glyph">${s.glyph.white}</span>
+            <span class="pal-glyph">${s.glyph.white}${s.badge ? `<span class="pal-badge">${s.badge}</span>` : ''}</span>
             <span class="pal-name">${s.name}</span>
-            <span class="pal-stats">${t === 'king' ? 'move' : `${s.cost} pts`} · ${s.hp} HP · ${s.attack} ATK</span>
+            <span class="pal-stats">${free ? 'free · move' : `${s.cost} pts`} · ${s.hp} HP · ${s.attack} ATK</span>
             <span class="pal-blurb">${s.blurb}</span>
           </button>`;
         })
@@ -154,6 +224,12 @@ function renderSetup() {
     </div>
     <button id="btn-battle" class="primary">Advance!</button>
   `;
+  panelEl.querySelectorAll<HTMLButtonElement>('.leader').forEach((b) =>
+    b.addEventListener('click', () => {
+      setLeader(b.dataset.leader as LeaderId);
+      renderSetup();
+    }),
+  );
   panelEl.querySelectorAll<HTMLButtonElement>('.pal').forEach((b) =>
     b.addEventListener('click', () => {
       state.selected = b.dataset.type as PieceType;
@@ -161,11 +237,11 @@ function renderSetup() {
     }),
   );
   byId('btn-random').addEventListener('click', () => {
-    state.player = randomArmy('white', rng(Math.floor(Math.random() * 1e9)));
+    state.player = randomArmy('white', rng(Math.floor(Math.random() * 1e9)), state.leader);
     renderSetup();
   });
   byId('btn-clear').addEventListener('click', () => {
-    state.player = [kingPlacement()];
+    state.player = freePlacements(state.leader);
     renderSetup();
   });
   byId('btn-opp').addEventListener('click', () => {
@@ -184,7 +260,7 @@ async function startBattle() {
   state.skip = false;
   state.log = [];
   setZoneHighlight(false);
-  const result = simulate([...state.player, ...state.enemy]);
+  const result = simulate([...state.player, ...state.enemy], { white: state.leader, black: state.enemyLeader });
   renderBattlePanel();
   await playback(result);
   showResult(result);
@@ -231,13 +307,13 @@ async function playback(result: BattleResult) {
   const units = new Map(result.initial.map((u) => [u.id, { ...u }]));
   const els = new Map<number, HTMLElement>();
   for (const u of units.values()) {
-    const el = pieceEl(u, u.hp, u.maxHp);
+    const el = pieceEl(u, u.hp, u.maxHp, u.royal);
     els.set(u.id, el);
     pieceLayer.appendChild(el);
   }
   const label = (id: number) => {
     const u = units.get(id)!;
-    return `${u.side === 'white' ? 'Your' : 'Enemy'} ${PIECES[u.type].name}`;
+    return `${u.side === 'white' ? 'Your' : 'Enemy'} ${stats(u.side, u.type).name}`;
   };
 
   for (const e of result.events) {
@@ -268,9 +344,14 @@ async function playback(result: BattleResult) {
         atkEl.classList.add('striking');
         tEl.classList.add('hit');
         (tEl.querySelector('.hp-fill') as HTMLElement).style.width = `${(100 * t.hp) / t.maxHp}%`;
-        tEl.title = `${PIECES[t.type].name} (${t.hp}/${t.maxHp} HP)`;
+        tEl.title = `${stats(t.side, t.type).name} (${t.hp}/${t.maxHp} HP)`;
         floatText(tEl, `-${e.damage}`);
-        addLog(`${label(e.id)} hits ${label(e.targetId)} for ${e.damage}`, units.get(e.id)!.side);
+        addLog(
+          e.vengeance
+            ? `${label(e.id)} avenges the ${LEADERS[leaderOf(units.get(e.id)!.side)].name}: hits ${label(e.targetId)} for ${e.damage}`
+            : `${label(e.id)} hits ${label(e.targetId)} for ${e.damage}`,
+          units.get(e.id)!.side + (e.vengeance ? ' vengeance' : ''),
+        );
         await wait(320);
         atkEl.classList.remove('striking');
         tEl.classList.remove('hit');
@@ -284,13 +365,21 @@ async function playback(result: BattleResult) {
       case 'promote': {
         const u = units.get(e.id)!;
         u.type = e.to;
-        u.maxHp = PIECES[e.to].hp;
+        u.maxHp = stats(u.side, e.to).hp;
         u.hp = u.maxHp;
         const el = els.get(e.id)!;
-        el.querySelector('.glyph')!.textContent = PIECES[e.to].glyph[u.side];
+        el.querySelector('.glyph')!.textContent = stats(u.side, e.to).glyph[u.side];
         (el.querySelector('.hp-fill') as HTMLElement).style.width = '100%';
         addLog(`${label(e.id)} promoted!`, 'promote');
         await wait(300);
+        break;
+      }
+      case 'succession': {
+        const u = units.get(e.id)!;
+        u.royal = true;
+        els.get(e.id)!.classList.add('royal', 'crowned');
+        addLog(`${label(e.id)} takes up the badge and now leads ${u.side === 'white' ? 'your' : 'the enemy'} army!`, 'promote');
+        await wait(500);
         break;
       }
       case 'end':

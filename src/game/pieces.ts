@@ -1,5 +1,7 @@
 export type Side = 'white' | 'black';
-export type PieceType = 'king' | 'queen' | 'rook' | 'bishop' | 'knight' | 'pawn';
+export type PieceType = 'king' | 'queen' | 'rook' | 'bishop' | 'knight' | 'pawn' | 'deputy';
+/** Piece types with their own movement rules. Special pieces borrow one via `moveAs`. */
+export type Movement = Exclude<PieceType, 'deputy'>;
 
 export interface PieceStats {
   name: string;
@@ -11,6 +13,10 @@ export interface PieceStats {
   initiative: number;
   glyph: Record<Side, string>;
   blurb: string;
+  /** Moves and strikes like this piece. Defaults to the piece's own type. */
+  moveAs?: Movement;
+  /** Small marker drawn on the piece so special pieces are told apart from the chess set. */
+  badge?: string;
 }
 
 export const PIECES: Record<PieceType, PieceStats> = {
@@ -68,6 +74,19 @@ export const PIECES: Record<PieceType, PieceStats> = {
     glyph: { white: '♙', black: '♟' },
     blurb: 'Marches forward, strikes diagonally ahead. Promotes to a queen on the far rank.',
   },
+  deputy: {
+    name: 'Deputy',
+    cost: 0,
+    hp: 4,
+    attack: 2,
+    initiative: 1,
+    glyph: { white: '♘', black: '♞' },
+    blurb: 'Rides like a knight. Only granted by a leader.',
+    moveAs: 'knight',
+    badge: '★',
+  },
 };
+
+export const movementOf = (stats: PieceStats, type: PieceType): Movement => stats.moveAs ?? (type as Movement);
 
 export const BUYABLE: PieceType[] = ['queen', 'rook', 'bishop', 'knight', 'pawn'];

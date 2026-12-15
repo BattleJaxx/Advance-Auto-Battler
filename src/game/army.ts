@@ -1,10 +1,11 @@
-import { BUYABLE, PIECES, type PieceType, type Side } from './pieces';
+import { BUYABLE, type PieceType, type Side } from './pieces';
+import { freePieces, statsFor, type LeaderId } from './leaders';
 import { BOARD_SIZE, DEPLOY_ROWS, type Placement } from './sim';
 
 export const BUDGET = 20;
 
-export function armyCost(placements: Placement[]): number {
-  return placements.reduce((s, p) => s + PIECES[p.type].cost, 0);
+export function armyCost(placements: Placement[], leader: LeaderId = 'king'): number {
+  return placements.reduce((s, p) => s + statsFor(leader, p.type).cost, 0);
 }
 
 /** Small seeded PRNG (mulberry32) so opponents can be reproduced from a seed. */
@@ -21,12 +22,13 @@ export function rng(seed: number): () => number {
 
 const backRank = (side: Side) => (side === 'white' ? 7 : 0);
 const frontRank = (side: Side) => (side === 'white' ? 5 : 2);
+const middleRank = (side: Side) => (side === 'white' ? 6 : 1);
 
 /**
  * Builds a random but sensible army for one side: king on the back rank,
  * pawns in front, heavier pieces behind them.
  */
-export function randomArmy(side: Side, random: () => number, budget = BUDGET): Placement[] {
+export function randomArmy(side: Side, random: () => number, leader: LeaderId = 'king', budget = BUDGET): Placement[] {
   const taken = new Set<string>();
   const key = (x: number, y: number) => `${x},${y}`;
   const out: Placement[] = [];
@@ -41,11 +43,12 @@ export function randomArmy(side: Side, random: () => number, budget = BUDGET): P
     return true;
   };
 
-  place('king', [backRank(side)]);
+  for (const t of freePieces(leader)) place(t, t === 'king' ? [backRank(side)] : [middleRank(side), backRank(side)]);
 
+  const cost = (t: PieceType) => statsFor(leader, t).cost;
   let remaining = budget;
   while (remaining > 0) {
-    const affordable = BUYABLE.filter((t) => PIECES[t].cost <= remaining);
+    const affordable = BUYABLE.filter((t) => cost(t) <= remaining);
     if (affordable.length === 0) break;
     // Weight cheaper pieces a little more so armies are not just one queen.
     const weights = affordable.map((t) => (t === 'pawn' ? 3 : t === 'queen' ? 0.6 : 1));
@@ -60,7 +63,7 @@ export function randomArmy(side: Side, random: () => number, budget = BUDGET): P
     }
     const rows = pick === 'pawn' ? [frontRank(side)] : DEPLOY_ROWS[side];
     if (!place(pick, rows) && !place(pick, DEPLOY_ROWS[side])) break;
-    remaining -= PIECES[pick].cost;
+    remaining -= cost(pick);
   }
   return out;
 }
