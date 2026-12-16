@@ -134,6 +134,8 @@ button.selected { outline: 2px solid var(--accent); }
 .leader-faction { font-size: 0.8rem; color: var(--muted); }
 .leader-info { font-size: 0.9rem; margin: 8px 0 4px; }
 .opponent { font-size: 0.85rem; margin: 4px 0 16px; padding: 6px 8px; border-left: 3px solid #e25555; background: #0002; }
+.plunder { font-size: 0.9rem; margin: 6px 0; padding: 6px 8px; border-left: 3px solid #e2b155; background: #0002; }
+.notice { font-size: 0.85rem; margin: 4px 0; color: #e2b155; }
 .opponent .hint { display: block; margin-top: 2px; font-size: 0.8rem; }
 
 .badge {

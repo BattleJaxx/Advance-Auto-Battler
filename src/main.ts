@@ -2,7 +2,17 @@ import './style.css';
 import { BUYABLE, type PieceType, type Side } from './game/pieces';
 import { BOARD_SIZE, DEPLOY_ROWS, simulate, type BattleEvent, type BattleResult, type Placement } from './game/sim';
 import { armyCost, BUDGET, randomArmy, rng } from './game/army';
-import { freePieces, LEADER_IDS, LEADERS, randomLeader, statsFor, type LeaderId } from './game/leaders';
+import {
+  freePieces,
+  killsBy,
+  LEADER_IDS,
+  LEADERS,
+  PLUNDER_CAP,
+  plunderEarned,
+  randomLeader,
+  statsFor,
+  type LeaderId,
+} from './game/leaders';
 
 type Phase = 'setup' | 'battle' | 'result';
 
@@ -17,6 +27,12 @@ const state = {
   seed: Math.floor(Math.random() * 1e9),
   skip: false,
   log: [] as string[],
+  /** Gold the player's Captain plundered last battle: extra budget for this one. */
+  plunder: 0,
+  /** Plunder an enemy Captain arrives with. */
+  enemyPlunder: 0,
+  /** Shown once in setup, e.g. when pieces had to be dropped to fit the budget. */
+  notice: '',
 };
 
 const boardEl = document.getElementById('board')!;
@@ -26,6 +42,10 @@ const overlayEl = document.getElementById('overlay')!;
 const leaderOf = (side: Side) => (side === 'white' ? state.leader : state.enemyLeader);
 const stats = (side: Side, type: PieceType) => statsFor(leaderOf(side), type);
 const isFree = (type: PieceType) => freePieces(state.leader).includes(type);
+const plunders = (id: LeaderId) => !!LEADERS[id].killsPerGold;
+/** Plunder only pays out while the Captain leads. */
+const bonus = () => (plunders(state.leader) ? state.plunder : 0);
+const budget = () => BUDGET + bonus();
 
 /** Default squares for the king and any retinue pieces. */
 const FREE_HOME: Partial<Record<PieceType, [number, number]>> = { king: [4, 7], deputy: [3, 7] };
@@ -41,7 +61,9 @@ function newOpponent() {
   state.seed = Math.floor(Math.random() * 1e9);
   const rand = rng(state.seed);
   state.enemyLeader = randomLeader(rand);
-  state.enemy = randomArmy('black', rand, state.enemyLeader);
+  // An enemy Captain arrives with loot from earlier raids, like the player's own.
+  state.enemyPlunder = plunders(state.enemyLeader) ? Math.floor(rand() * (PLUNDER_CAP + 1)) : 0;
+  state.enemy = randomArmy('black', rand, state.enemyLeader, BUDGET + state.enemyPlunder);
 }
 
 /** Switch leader, keeping as much of the current army as still fits. */
@@ -51,7 +73,7 @@ function setLeader(id: LeaderId) {
   const newFree = freePieces(id);
   state.leader = id;
   const bought = state.player.filter((p) => !oldFree.includes(p.type));
-  while (armyCost(bought, id) > BUDGET) bought.pop();
+  while (armyCost(bought, id) > budget()) bought.pop();
   const army = [...state.player.filter((p) => oldFree.includes(p.type) && newFree.includes(p.type))];
   for (const fp of freePlacements(id)) {
     if (army.some((k) => k.type === fp.type)) continue;
@@ -164,7 +186,7 @@ function onSquareClick(x: number, y: number) {
       piece.y = y;
     }
   } else {
-    if (armyCost(state.player, state.leader) + stats('white', state.selected).cost > BUDGET) return flashBudget();
+    if (armyCost(state.player, state.leader) + stats('white', state.selected).cost > budget()) return flashBudget();
     state.player.push({ type: state.selected, side: 'white', x, y });
   }
   renderSetup();
@@ -177,12 +199,29 @@ function flashBudget() {
   b?.classList.add('flash');
 }
 
+/** Drops the most recently bought pieces until the army fits the current budget. */
+function fitBudget() {
+  let dropped = 0;
+  while (armyCost(state.player, state.leader) > budget()) {
+    let i = state.player.length - 1;
+    while (i >= 0 && isFree(state.player[i].type)) i--;
+    if (i < 0) break;
+    state.player.splice(i, 1);
+    dropped++;
+  }
+  if (dropped) state.notice = `Your budget shrank, so ${dropped} piece${dropped === 1 ? ' was' : 's were'} sent ashore.`;
+}
+
 function renderSetup() {
   state.phase = 'setup';
+  fitBudget();
   overlayEl.classList.add('hidden');
   setZoneHighlight(true);
   drawPlacements();
   const spent = armyCost(state.player, state.leader);
+  const cap = budget();
+  const notice = state.notice;
+  state.notice = '';
   const types: PieceType[] = [...freePieces(state.leader), ...BUYABLE];
   const me = LEADERS[state.leader];
   const foe = LEADERS[state.enemyLeader];
@@ -198,16 +237,18 @@ function renderSetup() {
       }).join('')}
     </div>
     <p class="leader-info"><strong>${me.passive.name}:</strong> ${me.passive.text}</p>
-    <p class="opponent">Opponent leads with the <strong>${foe.name}</strong> (${foe.faction}). <span class="hint">${foe.passive.text}</span></p>
+    ${plunders(state.leader) ? `<p class="plunder">🪙 Plunder chest: <strong>+${state.plunder}</strong> budget this battle.</p>` : ''}
+    <p class="opponent">Opponent leads with the <strong>${foe.name}</strong> (${foe.faction})${state.enemyPlunder ? `, carrying <strong>+${state.enemyPlunder}</strong> plunder` : ''}. <span class="hint">${foe.passive.text}</span></p>
     <h2>Deploy your army</h2>
     <p class="hint">Pick a piece, then tap a square in your three highlighted rows. Tap a placed piece to remove it. Free pieces can be moved but not removed.</p>
-    <div class="budget">Budget: <strong>${spent}</strong> / ${BUDGET}</div>
+    ${notice ? `<p class="notice">${notice}</p>` : ''}
+    <div class="budget">Budget: <strong>${spent}</strong> / ${cap}${bonus() ? ` <span class="hint">(${BUDGET} + ${bonus()} plunder)</span>` : ''}</div>
     <div class="palette">
       ${types
         .map((t) => {
           const s = stats('white', t);
           const free = isFree(t);
-          const tooExpensive = !free && spent + s.cost > BUDGET;
+          const tooExpensive = !free && spent + s.cost > cap;
           return `<button class="pal ${state.selected === t ? 'selected' : ''} ${tooExpensive ? 'dim' : ''}" data-type="${t}">
             <span class="pal-glyph">${s.glyph.white}${s.badge ? `<span class="pal-badge">${s.badge}</span>` : ''}</span>
             <span class="pal-name">${s.name}</span>
@@ -237,7 +278,7 @@ function renderSetup() {
     }),
   );
   byId('btn-random').addEventListener('click', () => {
-    state.player = randomArmy('white', rng(Math.floor(Math.random() * 1e9)), state.leader);
+    state.player = randomArmy('white', rng(Math.floor(Math.random() * 1e9)), state.leader, budget());
     renderSetup();
   });
   byId('btn-clear').addEventListener('click', () => {
@@ -311,6 +352,7 @@ async function playback(result: BattleResult) {
     els.set(u.id, el);
     pieceLayer.appendChild(el);
   }
+  const kills: Record<Side, number> = { white: 0, black: 0 };
   const label = (id: number) => {
     const u = units.get(id)!;
     return `${u.side === 'white' ? 'Your' : 'Enemy'} ${stats(u.side, u.type).name}`;
@@ -357,11 +399,21 @@ async function playback(result: BattleResult) {
         tEl.classList.remove('hit');
         break;
       }
-      case 'death':
+      case 'death': {
         els.get(e.id)!.classList.add('dead');
         addLog(`${label(e.id)} is destroyed`, 'death');
+        const killer: Side = units.get(e.id)!.side === 'white' ? 'black' : 'white';
+        const per = LEADERS[leaderOf(killer)].killsPerGold;
+        if (per) {
+          kills[killer]++;
+          if (kills[killer] % per === 0 && kills[killer] / per <= PLUNDER_CAP) {
+            floatText(els.get(e.id)!, '+🪙');
+            addLog(`${killer === 'white' ? 'Your' : 'Enemy'} crew plunders 1 gold`, 'promote');
+          }
+        }
         await wait(220);
         break;
+      }
       case 'promote': {
         const u = units.get(e.id)!;
         u.type = e.to;
@@ -399,11 +451,16 @@ function floatText(el: HTMLElement, text: string) {
 
 function showResult(result: BattleResult) {
   state.phase = 'result';
+  const loot = plunders(state.leader)
+    ? `<p class="plunder">🪙 Your crew destroyed ${killsBy(result, 'white')} piece${killsBy(result, 'white') === 1 ? '' : 's'} and plundered <strong>+${plunderEarned(result, 'white')}</strong> gold for your next battle.</p>`
+    : '';
+  state.plunder = plunderEarned(result, 'white');
   const title = result.winner === 'white' ? 'Victory' : result.winner === 'black' ? 'Defeat' : 'Draw';
   overlayEl.innerHTML = `
     <div class="result ${result.winner}">
       <h2>${title}</h2>
       <p>${result.reason} after ${result.rounds} round${result.rounds === 1 ? '' : 's'}.</p>
+      ${loot}
       <div class="actions">
         <button id="btn-retry" class="primary">Adjust &amp; retry</button>
         <button id="btn-next">New opponent</button>
