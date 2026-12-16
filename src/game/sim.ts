@@ -61,7 +61,7 @@ const KNIGHT: [number, number][] = [
 
 function slideDirs(type: Movement): [number, number][] | null {
   if (type === 'queen') return ALL8;
-  if (type === 'rook') return ORTHO;
+  if (type === 'rook' || type === 'cannon') return ORTHO;
   if (type === 'bishop') return DIAG;
   return null;
 }
@@ -84,13 +84,16 @@ function attackSquares(board: Board, u: Unit, x: number, y: number): [number, nu
   const out: [number, number][] = [];
   const dirs = slideDirs(u.move);
   if (dirs) {
+    // A cannon's shot carries over the first piece in line to the next one too.
+    const reach = u.move === 'cannon' ? 2 : 1;
     for (const [dx, dy] of dirs) {
       let cx = x + dx, cy = y + dy;
-      while (inBounds(cx, cy)) {
+      let found = 0;
+      while (inBounds(cx, cy) && found < reach) {
         const occ = board.at(cx, cy);
         if (occ && occ !== u) {
           out.push([cx, cy]);
-          break;
+          found++;
         }
         cx += dx;
         cy += dy;
@@ -148,6 +151,49 @@ function moveSquares(board: Board, u: Unit, alliesLeft: number): [number, number
 
 const chebyshev = (ax: number, ay: number, bx: number, by: number) =>
   Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+
+/** Runs fn with u pretending to stand on (x, y), then puts the board back. */
+function standingAt<T>(board: Board, u: Unit, x: number, y: number, fn: () => T): T {
+  const prev = board.at(u.x, u.y);
+  board.set(u.x, u.y, null);
+  const occupant = board.at(x, y);
+  board.set(x, y, u);
+  const [ox, oy] = [u.x, u.y];
+  u.x = x;
+  u.y = y;
+  try {
+    return fn();
+  } finally {
+    u.x = ox;
+    u.y = oy;
+    board.set(x, y, occupant);
+    board.set(ox, oy, prev);
+  }
+}
+
+/** How many enemies could strike u if it stood on (x, y). */
+function threatsOn(board: Board, u: Unit, x: number, y: number, enemies: Unit[]): number {
+  return standingAt(board, u, x, y, () =>
+    enemies.filter((e) => attackSquares(board, e, e.x, e.y).some(([ax, ay]) => ax === x && ay === y)).length,
+  );
+}
+
+/** Hit and run: step to the adjacent square fewest enemies can strike, preferring to fall back. */
+function retreat(board: Board, u: Unit, enemies: Unit[], events: BattleEvent[], ctx: Ctx) {
+  let best: [number, number] | null = null;
+  let bestScore = threatsOn(board, u, u.x, u.y, enemies) * 10;
+  for (const [dx, dy] of ALL8) {
+    const nx = u.x + dx, ny = u.y + dy;
+    if (!inBounds(nx, ny) || board.at(nx, ny)) continue;
+    // Falling back toward home breaks ties; lateral beats advancing.
+    const s = threatsOn(board, u, nx, ny, enemies) * 10 + dy * forward(u.side) - 0.5;
+    if (s < bestScore) {
+      bestScore = s;
+      best = [nx, ny];
+    }
+  }
+  if (best) moveUnit(board, u, best[0], best[1], events, ctx);
+}
 
 /**
  * How attractive standing on (x, y) is for unit u. Lower is better.
@@ -274,6 +320,8 @@ export function simulate(placements: Placement[], leaders: Leaders = DEFAULT_LEA
           }
           // Chess-style capture: the attacker steps into the vacated square.
           moveUnit(board, u, target.x, target.y, events, ctx);
+        } else if (ctx.stats(u).retreats) {
+          retreat(board, u, alive().filter((e) => e.side !== u.side), events, ctx);
         }
         continue;
       }

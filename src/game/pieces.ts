@@ -1,7 +1,10 @@
 export type Side = 'white' | 'black';
 export type PieceType = 'king' | 'queen' | 'rook' | 'bishop' | 'knight' | 'pawn' | 'deputy';
-/** Piece types with their own movement rules. Special pieces borrow one via `moveAs`. */
-export type Movement = Exclude<PieceType, 'deputy'>;
+/**
+ * Movement/strike patterns. Every chess piece has its own; special pieces borrow
+ * one via `moveAs`. 'cannon' slides like a rook but fires over the first piece in line.
+ */
+export type Movement = Exclude<PieceType, 'deputy'> | 'cannon';
 
 export interface PieceStats {
   name: string;
@@ -17,6 +20,8 @@ export interface PieceStats {
   moveAs?: Movement;
   /** Small marker drawn on the piece so special pieces are told apart from the chess set. */
   badge?: string;
+  /** Hit and run: after a strike that doesn't kill, step to the safest adjacent square. */
+  retreats?: boolean;
 }
 
 export const PIECES: Record<PieceType, PieceStats> = {

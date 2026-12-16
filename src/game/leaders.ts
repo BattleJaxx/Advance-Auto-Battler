@@ -1,5 +1,5 @@
 import { PIECES, type PieceStats, type PieceType, type Side } from './pieces';
-import type { Unit } from './sim';
+import type { BattleResult, Unit } from './sim';
 
 /**
  * Leaders. A player picks one before the game, and the leader IS their king
@@ -15,9 +15,11 @@ import type { Unit } from './sim';
  * if its passive needs a hook that doesn't exist yet, add that hook here and
  * one call to it in sim.ts.
  */
-export type LeaderId = 'king' | 'sheriff';
+export type LeaderId = 'king' | 'sheriff' | 'captain';
 
-export type PieceMod = Partial<Pick<PieceStats, 'name' | 'blurb' | 'cost' | 'hp' | 'attack' | 'initiative'>>;
+export type PieceMod = Partial<
+  Pick<PieceStats, 'name' | 'blurb' | 'cost' | 'hp' | 'attack' | 'initiative' | 'moveAs' | 'badge' | 'retreats'>
+>;
 
 /** What the battle exposes to a leader's passive. */
 export interface BattleView {
@@ -49,6 +51,8 @@ export interface Leader {
   retinue: PieceType[];
   mods: Partial<Record<PieceType, PieceMod>>;
   hooks: LeaderHooks;
+  /** Plunder: enemy pieces this leader's side must destroy to earn 1 bonus budget for the next battle. */
+  killsPerGold?: number;
 }
 
 const chebyshev = (ax: number, ay: number, bx: number, by: number) =>
@@ -88,6 +92,9 @@ const sheriffHooks: LeaderHooks = {
 function marked(view: BattleView): Set<number> {
   return ((view.memory.marked as Set<number> | undefined) ??= new Set<number>());
 }
+
+/** Most bonus budget a Captain can carry into one battle. */
+export const PLUNDER_CAP = 3;
 
 export const LEADERS: Record<LeaderId, Leader> = {
   king: {
@@ -134,7 +141,55 @@ export const LEADERS: Record<LeaderId, Leader> = {
     },
     hooks: sheriffHooks,
   },
+  captain: {
+    id: 'captain',
+    name: 'Captain',
+    faction: 'Pirates',
+    blurb: 'A hard-bitten king who fights for loot.',
+    passive: {
+      name: 'Plunder',
+      text: `Every 3 enemy pieces your crew destroys earn 1 gold: +1 budget in your next battle, up to +${PLUNDER_CAP}. Win or lose, you keep what you took.`,
+    },
+    royal: {
+      name: 'Captain',
+      hp: 10,
+      attack: 3,
+      badge: '☠',
+      blurb: 'Your king. A little frailer (10 HP) but swings a heavier cutlass (3 ATK).',
+    },
+    retinue: [],
+    mods: {
+      rook: {
+        name: 'Cannon',
+        moveAs: 'cannon',
+        hp: 6,
+        badge: '●',
+        blurb: 'Rolls along ranks and files and fires over the first piece in line, hitting enemies hiding behind it.',
+      },
+      bishop: {
+        name: 'Swashbuckler',
+        retreats: true,
+        badge: '⚔',
+        blurb: 'Slashes along the diagonals, then leaps to the safest square next to it.',
+      },
+    },
+    hooks: {},
+    killsPerGold: 3,
+  },
 };
+
+/** Gold a side's leader plunders from a finished battle, to spend in the next one. */
+export function plunderEarned(result: BattleResult, side: Side): number {
+  const per = LEADERS[result.leaders[side]].killsPerGold;
+  if (!per) return 0;
+  return Math.min(PLUNDER_CAP, Math.floor(killsBy(result, side) / per));
+}
+
+/** Enemy pieces a side destroyed in a battle. */
+export function killsBy(result: BattleResult, side: Side): number {
+  const enemyIds = new Set(result.initial.filter((u) => u.side !== side).map((u) => u.id));
+  return result.events.filter((e) => e.kind === 'death' && enemyIds.has(e.id)).length;
+}
 
 export const LEADER_IDS = Object.keys(LEADERS) as LeaderId[];
 

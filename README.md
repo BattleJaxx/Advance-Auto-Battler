@@ -59,3 +59,20 @@ https://battlejaxx.github.io/Advance-Auto-Battler/
   side with more remaining army value (cost weighted by HP left) wins, else draw.
   In 1,000 random-vs-random battles this happened once; the rest ended by
   king capture, averaging about 8 rounds, with a near 50/50 split.
+
+## Leaders
+
+Pick a leader before each battle. The leader is your king; each one changes a
+few pieces and adds one passive. Definitions live in `src/game/leaders.ts`.
+
+| Leader  | Royal piece | Piece changes | Passive |
+|---------|-------------|---------------|---------|
+| King    | 12 HP, 2 ATK | none | Benchmark. |
+| Sheriff | 6 HP | Gunslinger (bishop: 4 HP, 3 ATK, acts first), Stagecoach (rook: 4 pts, 10 HP, 1 ATK) | Free Deputy hunts whoever hits the Sheriff and takes over if the Sheriff falls. |
+| Captain | 10 HP, 3 ATK | Cannon (rook: 6 HP, fires over the first piece in line), Swashbuckler (bishop: steps to the safest adjacent square after a hit that doesn't kill) | **Plunder:** every 3 enemy pieces destroyed earn 1 gold, +1 budget next battle (max +3). Only last battle's loot counts, so it can't snowball. |
+
+The game has no campaign yet, so Plunder carries over between consecutive
+battles in a session (retry or new opponent). An enemy Captain arrives with a
+random 0 to 3 plunder to match. Over 4,000 random battles each, the Captain wins
+about 55% vs the King and 53% vs the Sheriff with plunder carried over (47% and
+43% in a single battle with none), in line with the Sheriff's ~55% vs the King.

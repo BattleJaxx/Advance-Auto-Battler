@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { simulate, type Placement } from './sim';
 import { armyCost, BUDGET, randomArmy, rng } from './army';
-import { LEADER_IDS, randomLeader, statsFor } from './leaders';
+import { killsBy, LEADER_IDS, PLUNDER_CAP, plunderEarned, randomLeader, statsFor } from './leaders';
 
 const p = (type: Placement['type'], side: Placement['side'], x: number, y: number): Placement => ({ type, side, x, y });
 
@@ -59,6 +59,58 @@ describe('leaders', () => {
     });
     expect(r.winner).toBe('black');
     expect(r.reason).toMatch(/sheriff/);
+  });
+
+  it('Captain is a hard-hitting king with pirate pieces', () => {
+    expect(statsFor('captain', 'king')).toMatchObject({ name: 'Captain', hp: 10, attack: 3 });
+    expect(statsFor('captain', 'rook')).toMatchObject({ name: 'Cannon', moveAs: 'cannon', hp: 6 });
+    expect(statsFor('captain', 'bishop')).toMatchObject({ name: 'Swashbuckler', retreats: true });
+  });
+
+  it('the Cannon fires over the first piece in line', () => {
+    const r = simulate(
+      [
+        p('king', 'white', 0, 7),
+        p('rook', 'white', 3, 6),
+        p('pawn', 'black', 3, 3),
+        p('rook', 'black', 3, 1),
+        p('king', 'black', 7, 0),
+      ],
+      { white: 'captain', black: 'king' },
+    );
+    const first = r.events.find((e) => e.kind === 'attack' && e.id === 2);
+    expect(first).toMatchObject({ targetId: 4 });
+  });
+
+  it('the Swashbuckler retreats after a hit that does not kill', () => {
+    const r = simulate(
+      [p('king', 'white', 4, 7), p('bishop', 'white', 2, 5), p('rook', 'black', 5, 2), p('king', 'black', 7, 0)],
+      { white: 'captain', black: 'king' },
+    );
+    const hit = r.events.findIndex((e) => e.kind === 'attack' && e.id === 2 && e.targetId === 3);
+    expect(hit).toBeGreaterThan(-1);
+    expect(r.events[hit + 1]).toMatchObject({ kind: 'move', id: 2, fromX: 2, fromY: 5 });
+    // An ordinary bishop stands its ground.
+    const plain = simulate(
+      [p('king', 'white', 4, 7), p('bishop', 'white', 2, 5), p('rook', 'black', 5, 2), p('king', 'black', 7, 0)],
+      { white: 'king', black: 'king' },
+    );
+    const plainHit = plain.events.findIndex((e) => e.kind === 'attack' && e.id === 2);
+    expect(plain.events[plainHit + 1]).not.toMatchObject({ kind: 'move', id: 2 });
+  });
+
+  it('Plunder pays 1 gold per 3 kills, capped, and only for the Captain', () => {
+    let paid = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      const rand = rng(seed);
+      const leaders = { white: 'captain', black: 'king' } as const;
+      const r = simulate([...randomArmy('white', rand, 'captain'), ...randomArmy('black', rand, 'king')], leaders);
+      const gold = plunderEarned(r, 'white');
+      expect(gold).toBe(Math.min(PLUNDER_CAP, Math.floor(killsBy(r, 'white') / 3)));
+      expect(plunderEarned(r, 'black')).toBe(0);
+      paid += gold;
+    }
+    expect(paid).toBeGreaterThan(0);
   });
 
   it('random armies field the leader retinue within budget, for every leader', () => {
